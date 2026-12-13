@@ -2,7 +2,12 @@
 --
 -- At a vendor that sells poison materials, the poisons the rogue can make are listed after the
 -- vendor's own goods, in the vendor's own item slots. Buying one buys its materials from that
--- vendor: right-click for one, shift-click for the usual "how many" box.
+-- vendor: right-click for one stack, shift-click for the usual "how many" box.
+--
+-- A vendor sells vials five at a time and will not sell one, so a poison is sold the way the vials
+-- are: as a stack of five, with a 5 on the icon and the price of the five. That way nothing is
+-- bought that the poisons do not use. (The stack is worked out from the vendor: the fewest crafts
+-- whose materials come to whole batches of everything.)
 --
 -- The vendor window is Blizzard's. This file never calls its update functions and never writes to
 -- its tables: it runs after MerchantFrame_UpdateMerchantInfo, fills the slots that function left
@@ -209,7 +214,15 @@ function PV.ScanVendor()
     return vendor
 end
 
--- The poisons to list here: known, and every material is sold by this vendor.
+local function Gcd(a, b)
+    while b ~= 0 do a, b = b, a % b end
+    return a
+end
+
+-- The poisons to list here: known, and every material is sold by this vendor. Each gets
+--   lot    crafts in one purchase: the fewest that use up whole batches of every material
+--   size   poisons in one purchase (the number on the icon)
+--   price  what the materials for one purchase cost
 function PV.BuildOffer()
     local offer = {}
     if not PV.enabled then PV.offer = offer; return offer end
@@ -217,14 +230,20 @@ function PV.BuildOffer()
     local vendor = PV.vendor or PV.ScanVendor()
     for _, p in ipairs(PV.POISONS) do
         if PV.known[p.spell] then
-            local sold, unit = true, 0
+            local sold, lot = true, 1
             for _, mat in ipairs(p.mats) do
                 local v = vendor[mat[1]]
                 if not v then sold = false; break end
-                unit = unit + mat[2] * v.price / v.stack
+                local part = v.stack / Gcd(v.stack, mat[2])
+                lot = lot * part / Gcd(lot, part)
             end
             if sold then
-                p.unit = ceil(unit / (p.makes or 1) - 1e-6)
+                local price = 0
+                for _, mat in ipairs(p.mats) do
+                    local v = vendor[mat[1]]
+                    price = price + mat[2] * lot / v.stack * v.price
+                end
+                p.lot, p.size, p.price = lot, lot * (p.makes or 1), price
                 offer[#offer + 1] = p
             end
         end
@@ -237,7 +256,8 @@ end
 -- What a purchase needs
 ----------------------------------------------------------------------
 -- The materials for a number of crafts: a list of { v = vendor entry, need, batches, total, cost }
--- and the whole cost. Materials sold in batches are rounded up to whole batches.
+-- and the whole cost. Materials sold in batches are rounded up to whole batches (a whole number of
+-- lots never needs it).
 function PV.Plan(p, crafts)
     local lines, cost = {}, 0
     for _, mat in ipairs(p.mats) do
@@ -293,12 +313,15 @@ local function SlotsNeeded(lines, room)
     return slots
 end
 
--- How many crafts' worth of materials the rogue can buy right now, and what stops a single one.
+-- How many crafts' worth of materials the rogue can buy right now, in whole lots, and what stops
+-- a single lot.
 function PV.MaxCrafts(p)
     local money = PlayerMoney()
     local free, room = PV.BagRoom()
     local most, why = 0, nil
-    for crafts = 1, ceil(PV.CAP / (p.makes or 1)) do
+    local lot = p.lot or 1
+    for lots = 1, max(1, floor(PV.CAP / (lot * (p.makes or 1)))) do
+        local crafts = lots * lot
         local lines, cost = PV.Plan(p, crafts)
         if not lines then why = why or (cost == "stock" and "stock" or "gone"); break end
         if cost > money then why = why or "money"; break end
@@ -373,10 +396,11 @@ runner:SetScript("OnUpdate", function(self, elapsed)
     end
 end)
 
--- Buy the materials for `count` of a poison (rounded up to whole crafts).
+-- Buy the materials for `count` of a poison (rounded up to whole lots).
 function PV.Buy(p, count)
     if not (MerchantFrame and MerchantFrame:IsShown()) then return false end
-    local crafts = ceil(max(1, count) / (p.makes or 1))
+    local lot = p.lot or 1
+    local crafts = ceil(ceil(max(1, count) / (p.makes or 1)) / lot) * lot
     PV.ScanVendor()
     local lines, cost = PV.Plan(p, crafts)
     local label = (crafts * (p.makes or 1)) .. " " .. ItemName(p.item, p.name)
@@ -469,7 +493,7 @@ local function Tooltip(self)
     if not (Try(GameTooltip.SetItemByID, GameTooltip, p.item) or Try(GameTooltip.SetHyperlink, GameTooltip, "item:" .. p.item)) then
         GameTooltip:SetText(ItemName(p.item, p.name))
     end
-    local lines, cost = PV.Plan(p, 1)
+    local lines, cost = PV.Plan(p, p.lot or 1)
     if lines then
         GameTooltip:AddLine(" ")
         GameTooltip:AddLine("Poison Vendor buys the materials:", 0.56, 0.82, 0.31)
@@ -481,7 +505,7 @@ local function Tooltip(self)
         end
         if #lines > 1 then GameTooltip:AddDoubleLine("Total", Money(cost), 1, 0.82, 0, 1, 1, 1) end
         GameTooltip:AddLine(" ")
-        GameTooltip:AddLine("Right-click: buy the materials for " .. (p.makes or 1) .. ".", 0.6, 0.6, 0.6)
+        GameTooltip:AddLine("Right-click: buy the materials for " .. (p.size or 1) .. ".", 0.6, 0.6, 0.6)
         GameTooltip:AddLine("Shift-click: choose how many.", 0.6, 0.6, 0.6)
         Try(SetCursor, cost > PlayerMoney() and "BUY_ERROR_CURSOR" or "BUY_CURSOR")
     end
@@ -489,7 +513,7 @@ local function Tooltip(self)
 end
 
 local WHY = {
-    money = "you cannot afford the materials for one.",
+    money = "you cannot afford the materials.",
     bags = "there is no bag room for the materials.",
     stock = "the vendor has too little left.",
     gone = "this vendor does not sell everything it needs.",
@@ -503,11 +527,11 @@ local function OpenSplit(self)
     if most < 1 then Print(ItemName(p.item, p.name) .. ": " .. (WHY[why] or WHY.gone)); return end
     self.splitPoison = p
     if split and split.OpenStackSplitFrame then
-        split:OpenStackSplitFrame(most * (p.makes or 1), self, "BOTTOMLEFT", "TOPLEFT", p.makes or 1)
+        split:OpenStackSplitFrame(most * (p.makes or 1), self, "BOTTOMLEFT", "TOPLEFT", p.size or 1)
     elseif split and type(OpenStackSplitFrame) == "function" then
-        OpenStackSplitFrame(most * (p.makes or 1), self, "BOTTOMLEFT", "TOPLEFT", p.makes or 1)
+        OpenStackSplitFrame(most * (p.makes or 1), self, "BOTTOMLEFT", "TOPLEFT", p.size or 1)
     else
-        PV.Buy(p, p.makes or 1)
+        PV.Buy(p, p.size or 1)
     end
 end
 
@@ -524,7 +548,7 @@ local function OnClick(self, button)
         if IsModifiedClick("SPLITSTACK") then OpenSplit(self) end
         return
     end
-    if button == "RightButton" then PV.Buy(p, p.makes or 1) end
+    if button == "RightButton" then PV.Buy(p, p.size or 1) end
 end
 
 -- The button that takes the clicks on a poison slot. It lies over the slot's own item button, which
@@ -572,14 +596,14 @@ end
 local function PaintSlot(slot, p)
     local frame, itemButton, label, moneyFrame, altFrame = SlotParts(slot)
     if not (frame and itemButton and label and moneyFrame) then return end
-    local _, cost = PV.Plan(p, 1)
+    local _, cost = PV.Plan(p, p.lot or 1)
     local afford = cost ~= nil and cost ~= "stock" and cost <= PlayerMoney()
 
     label:SetText(ItemName(p.item, p.name))
-    SetItemButtonCount(itemButton, p.makes or 1)
+    SetItemButtonCount(itemButton, p.size or 1)
     Try(SetItemButtonStock, itemButton, 0)
     SetItemButtonTexture(itemButton, ItemIcon(p.item))
-    MoneyFrame_Update(moneyFrame:GetName(), p.unit or 0)
+    MoneyFrame_Update(moneyFrame:GetName(), p.price or 0)
     Try(SetMoneyFrameColor, moneyFrame:GetName(), (not afford) and "gray" or nil)
     if altFrame then altFrame:Hide() end
     moneyFrame:Show()
@@ -767,11 +791,13 @@ function PV.Status()
             Print("this vendor does not sell the materials for any of them.")
         else
             local parts = {}
-            for _, p in ipairs(offer) do parts[#parts + 1] = p.name .. " " .. Money(p.unit) end
+            for _, p in ipairs(offer) do
+                parts[#parts + 1] = p.name .. (p.size > 1 and (" x" .. p.size) or "") .. " " .. Money(p.price)
+            end
             Print("listed here after the vendor's own goods: " .. table.concat(parts, ", ") .. ".")
         end
     else
-        Print("open a vendor that sells poison materials: the poisons follow the vendor's own goods. Right-click buys the materials for one, shift-click asks how many.")
+        Print("open a vendor that sells poison materials: the poisons follow the vendor's own goods. Right-click buys the materials for one stack, shift-click asks how many.")
     end
 end
 
