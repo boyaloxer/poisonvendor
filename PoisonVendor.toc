@@ -1,0 +1,9 @@
+## Interface: 16001
+## Title: Poison Vendor
+## Notes: Rogues: a vendor that sells poison materials also lists the poisons you can make. Buying a poison buys its materials from that vendor - right-click for one, shift-click to choose how many. /pv
+## Author: boyaloxer
+## Version: 1.0.0
+## IconTexture: Interface\Icons\Ability_Poisons
+## SavedVariables: PoisonVendorDB
+
+PoisonVendor.lua
