@@ -1,8 +1,11 @@
 -- Poison Vendor
 --
--- At a vendor that sells poison materials, the poisons the rogue can make are listed after the
--- vendor's own goods, in the vendor's own item slots. Buying one buys its materials from that
+-- At a vendor that sells poison materials, the poisons the rogue can make are the first pages of
+-- the vendor window, ahead of the vendor's own goods. Buying one buys its materials from that
 -- vendor: right-click for one stack, shift-click for the usual "how many" box.
+--
+-- The order is the highest rank of each poison, then Blinding Powder and Flash Powder (the Blind
+-- and Vanish reagents, where the vendor has them), then the next rank of each poison, and so on.
 --
 -- A vendor sells vials five at a time and will not sell one, so a poison is sold the way the vials
 -- are: as a stack of five, with a 5 on the icon and the price of the five. That way nothing is
@@ -10,9 +13,10 @@
 -- whose materials come to whole batches of everything.)
 --
 -- The vendor window is Blizzard's. This file never calls its update functions and never writes to
--- its tables: it runs after MerchantFrame_UpdateMerchantInfo, fills the slots that function left
--- empty, and makes the page arrows reach the extra pages. The page number itself is only ever
--- changed by Blizzard's own arrow handlers.
+-- its tables, the page number included: Blizzard goes on drawing the vendor's own page underneath.
+-- While a poison page shows, the vendor's ten slots are hidden and ten slots of this file's own,
+-- made from the same template, stand in their place; arrows of its own lead through the poison
+-- pages and on to the vendor's goods, where Blizzard's arrows take over.
 
 local PV = {}
 _G.PoisonVendor = PV
@@ -26,9 +30,11 @@ PV.STEP = 0.1
 
 ----------------------------------------------------------------------
 -- Recipes. From the 1.60.1.71346 game data (SkillLineAbility line 40, SpellReagents, SpellEffect),
--- in the order of the Poisons window: highest skill first.
+-- in the order of the Poisons window: highest skill first. The list shown at a vendor is built
+-- from this order (see PV.BuildOffer), so a poison's ranks must stay highest first.
 --   spell  the recipe          item  what it makes        makes  how many per craft
 --   level  level it is taught  book  not taught by the trainer
+--   reagent  not a poison: listed with the reagents, after the highest rank of each poison
 ----------------------------------------------------------------------
 PV.POISONS = {
     { spell = 11343, item = 8928, name = "Instant Poison VI", level = 60, skill = 325, mats = { { 8924, 4 }, { 8925, 1 } } },
@@ -52,11 +58,19 @@ PV.POISONS = {
     { spell = 8691, item = 6950, name = "Instant Poison III", level = 36, skill = 205, mats = { { 8924, 1 }, { 3372, 1 } } },
     { spell = 13220, item = 10918, name = "Wound Poison", level = 32, skill = 185, mats = { { 2930, 1 }, { 5173, 1 }, { 3372, 1 } } },
     { spell = 2835, item = 2892, name = "Deadly Poison", level = 30, skill = 175, mats = { { 5173, 1 }, { 3372, 1 } } },
-    { spell = 6510, item = 5530, name = "Blinding Powder", level = 34, skill = 170, mats = { { 3818, 1 } }, makes = 3 },
+    { spell = 6510, item = 5530, name = "Blinding Powder", level = 34, skill = 170, mats = { { 3818, 1 } }, makes = 3, reagent = true },
     { spell = 8687, item = 6949, name = "Instant Poison II", level = 28, skill = 165, mats = { { 2928, 3 }, { 3372, 1 } } },
     { spell = 5763, item = 5237, name = "Mind-numbing Poison", level = 24, skill = 150, mats = { { 2928, 1 }, { 2930, 1 }, { 3371, 1 } } },
     { spell = 3420, item = 3775, name = "Crippling Poison", level = 20, skill = 125, mats = { { 2930, 1 }, { 3371, 1 } } },
     { spell = 8681, item = 6947, name = "Instant Poison", level = 20, skill = 125, mats = { { 2928, 1 }, { 3371, 1 } } },
+}
+
+-- The reagents listed with the poisons, in this order: the vendor's own item, bought as it is.
+--   level  the level of the ability that uses it (Blind 34, Vanish 22)
+-- Where a vendor does not sell Blinding Powder itself but sells Fadeleaf, the recipe above stands in.
+PV.REAGENTS = {
+    { item = 5530, name = "Blinding Powder", level = 34, mats = { { 5530, 1 } }, direct = true },
+    { item = 5140, name = "Flash Powder", level = 22, mats = { { 5140, 1 } }, direct = true },
 }
 
 -- English names of the materials, used until the game has the item's own name.
@@ -66,7 +80,9 @@ PV.MATS = {
     [3371] = "Empty Vial",
     [3372] = "Leaded Vial",
     [3818] = "Fadeleaf",
+    [5140] = "Flash Powder",
     [5173] = "Deathweed",
+    [5530] = "Blinding Powder",
     [8923] = "Essence of Agony",
     [8924] = "Dust of Deterioration",
     [8925] = "Crystal Vial",
@@ -148,12 +164,13 @@ function PV.ReadKnown()
     for _, p in ipairs(PV.POISONS) do
         if KnownSpell(p.spell) then known[p.spell] = true; any = true end
     end
+    local ok, level = Try(UnitLevel, "player")
+    level = ok and type(level) == "number" and level or 0
+    PV.level = level
     if any then
         PV.mode = "known"
     else
         PV.mode = "level"
-        local ok, level = Try(UnitLevel, "player")
-        level = ok and type(level) == "number" and level or 0
         for _, p in ipairs(PV.POISONS) do
             if not p.book and level >= p.level then known[p.spell] = true end
         end
@@ -219,35 +236,79 @@ local function Gcd(a, b)
     return a
 end
 
--- The poisons to list here: known, and every material is sold by this vendor. Each gets
+-- Whether this vendor sells everything an entry needs. If so the entry gets
 --   lot    crafts in one purchase: the fewest that use up whole batches of every material
---   size   poisons in one purchase (the number on the icon)
---   price  what the materials for one purchase cost
+--   size   how many of it one purchase comes to (the number on the icon)
+--   price  what one purchase costs
+local function Priced(p, vendor)
+    local lot = 1
+    for _, mat in ipairs(p.mats) do
+        local v = vendor[mat[1]]
+        if not v then return false end
+        local part = v.stack / Gcd(v.stack, mat[2])
+        lot = lot * part / Gcd(lot, part)
+    end
+    local price = 0
+    for _, mat in ipairs(p.mats) do
+        local v = vendor[mat[1]]
+        price = price + mat[2] * lot / v.stack * v.price
+    end
+    p.lot, p.size, p.price = lot, lot * (p.makes or 1), price
+    return true
+end
+
+-- "Instant Poison VI" and "Instant Poison" are ranks of one poison.
+local function Family(name)
+    return (name:gsub("%s+[IVX]+$", ""))
+end
+
+-- What to list here, in the order it is shown: the highest rank of each poison, the reagents, then
+-- the next rank of each poison, and so on. A poison is listed when the rogue knows it and this
+-- vendor sells every material; the reagents only next to poisons, so that a vendor with nothing
+-- but Flash Powder keeps its window as it is.
 function PV.BuildOffer()
     local offer = {}
     if not PV.enabled then PV.offer = offer; return offer end
     if not PV.known then PV.ReadKnown() end
     local vendor = PV.vendor or PV.ScanVendor()
+
+    -- The ranks of each poison, highest first; the poisons in the order of their highest rank.
+    local ranks, order, recipe = {}, {}, {}
     for _, p in ipairs(PV.POISONS) do
-        if PV.known[p.spell] then
-            local sold, lot = true, 1
-            for _, mat in ipairs(p.mats) do
-                local v = vendor[mat[1]]
-                if not v then sold = false; break end
-                local part = v.stack / Gcd(v.stack, mat[2])
-                lot = lot * part / Gcd(lot, part)
-            end
-            if sold then
-                local price = 0
-                for _, mat in ipairs(p.mats) do
-                    local v = vendor[mat[1]]
-                    price = price + mat[2] * lot / v.stack * v.price
-                end
-                p.lot, p.size, p.price = lot, lot * (p.makes or 1), price
-                offer[#offer + 1] = p
+        if PV.known[p.spell] and Priced(p, vendor) then
+            if p.reagent then
+                recipe[p.item] = p
+            else
+                local family = Family(p.name)
+                if not ranks[family] then ranks[family] = {}; order[#order + 1] = family end
+                ranks[family][#ranks[family] + 1] = p
             end
         end
     end
+    if #order == 0 then PV.offer = offer; return offer end
+
+    local reagents = {}
+    local level = PV.level or 0
+    for _, r in ipairs(PV.REAGENTS) do
+        if (level == 0 or level >= r.level) and Priced(r, vendor) then
+            reagents[#reagents + 1] = r
+        elseif recipe[r.item] then
+            reagents[#reagents + 1] = recipe[r.item]
+        end
+    end
+
+    local rank = 1
+    repeat
+        local any = false
+        for _, family in ipairs(order) do
+            local p = ranks[family][rank]
+            if p then offer[#offer + 1] = p; any = true end
+        end
+        if rank == 1 then
+            for _, r in ipairs(reagents) do offer[#offer + 1] = r end
+        end
+        rank = rank + 1
+    until not any
     PV.offer = offer
     return offer
 end
@@ -396,7 +457,8 @@ runner:SetScript("OnUpdate", function(self, elapsed)
     end
 end)
 
--- Buy the materials for `count` of a poison (rounded up to whole lots).
+-- Buy the materials for `count` of a poison (rounded up to whole lots), or `count` of a reagent
+-- the vendor sells as it is.
 function PV.Buy(p, count)
     if not (MerchantFrame and MerchantFrame:IsShown()) then return false end
     local lot = p.lot or 1
@@ -404,8 +466,11 @@ function PV.Buy(p, count)
     PV.ScanVendor()
     local lines, cost = PV.Plan(p, crafts)
     local label = (crafts * (p.makes or 1)) .. " " .. ItemName(p.item, p.name)
+    -- What is being bought, as the start of a sentence's subject.
+    local what = p.direct and label or ("the materials for " .. label)
     if not lines then
         if cost == "stock" then Print("the vendor does not have enough left for " .. label .. ".")
+        elseif p.direct then Print("this vendor does not sell " .. ItemName(p.item, p.name) .. ".")
         else Print("this vendor does not sell everything " .. ItemName(p.item, p.name) .. " needs.") end
         return false
     end
@@ -417,7 +482,7 @@ function PV.Buy(p, count)
     end
     local money = PlayerMoney() - owed
     if cost > money then
-        Print("the materials for " .. label .. " cost " .. Money(cost) .. " - you are " .. Money(cost - money) .. " short.")
+        Print(what .. (p.direct and " costs " or " cost ") .. Money(cost) .. " - you are " .. Money(cost - money) .. " short.")
         return false
     end
     local free, room = PV.BagRoom()
@@ -434,7 +499,7 @@ function PV.Buy(p, count)
             if v and extra > 0 then slots = slots + ceil(extra / v.max) end
         end
         if slots > free then
-            Print("the materials for " .. label .. " need " .. slots .. " free bag slots - you have " .. free .. ".")
+            Print(what .. (p.direct and " needs " or " need ") .. slots .. " free bag slots - you have " .. free .. ".")
             return false
         end
     end
@@ -455,7 +520,11 @@ function PV.Buy(p, count)
             end
         end
     end
-    PV.queue[#PV.queue].done = "materials for " .. label .. ": " .. table.concat(parts, ", ") .. " (" .. Money(cost) .. ")."
+    if p.direct then
+        PV.queue[#PV.queue].done = label .. " (" .. Money(cost) .. ")."
+    else
+        PV.queue[#PV.queue].done = "materials for " .. label .. ": " .. table.concat(parts, ", ") .. " (" .. Money(cost) .. ")."
+    end
     runner.wait = PV.STEP          -- the first purchase goes out on the next frame
     runner:Show()
     return true
@@ -464,7 +533,14 @@ end
 ----------------------------------------------------------------------
 -- The vendor window
 ----------------------------------------------------------------------
-PV.overlays = {}
+PV.slots = {}       -- this file's own slots, by number: { frame, button, label, money, alt }
+PV.arrows = {}      -- this file's own page arrows: prev, next
+PV.fresh = true     -- the next page drawn belongs to a vendor just opened: start on the poisons
+-- PV.front         the poison page showing (1 is the first); nil while the vendor's own goods show
+-- PV.covering      the vendor's own slots are hidden behind this file's
+-- PV.active        the page text and the arrows are set by this file
+-- PV.theirPage     Blizzard's page number when the window was last drawn
+-- PV.broken        drawing failed once; the window is left to Blizzard until the next reload
 
 local function PerPage() return MERCHANT_ITEMS_PER_PAGE or 10 end
 
@@ -472,40 +548,55 @@ local function OnMerchantTab()
     return MerchantFrame and MerchantFrame:IsShown() and (MerchantFrame.selectedTab or 1) == 1
 end
 
-local function SplitFrame() return _G.StackSplitFrame end
-
-local function CloseSplit(overlay)
-    local split = SplitFrame()
-    if split and split.owner == overlay and split:IsShown() then split:Hide() end
+local function Now()
+    local ok, t = Try(GetTime)
+    return ok and type(t) == "number" and t or 0
 end
 
--- The slot's place in the vendor's list is past the vendor's own goods: it really is a poison slot.
-local function StillPoisonSlot(self)
-    if not (self.poison and OnMerchantTab()) then return false end
-    local index = ((MerchantFrame.page or 1) - 1) * PerPage() + self.slot
-    return index > MerchantCount()
+local function Gamepad()
+    return InputUtil ~= nil and Yes(InputUtil.IsGamepadUIEnabled)
+end
+
+local function SplitFrame() return _G.StackSplitFrame end
+
+local function CloseSplit(button)
+    local split = SplitFrame()
+    if split and split.owner == button and split:IsShown() then split:Hide() end
+end
+
+-- The button still shows something that can be bought.
+local function Live(self)
+    return self.poison ~= nil and PV.front ~= nil and OnMerchantTab()
 end
 
 local function Tooltip(self)
-    if not StillPoisonSlot(self) then self:Hide(); return end
+    if not Live(self) then return end
     local p = self.poison
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-    if not (Try(GameTooltip.SetItemByID, GameTooltip, p.item) or Try(GameTooltip.SetHyperlink, GameTooltip, "item:" .. p.item)) then
+    -- A reagent is the vendor's own item and gets the vendor's own tooltip for it.
+    local v = p.direct and PV.vendor and PV.vendor[p.item]
+    if not (v and Try(GameTooltip.SetMerchantItem, GameTooltip, v.index))
+        and not Try(GameTooltip.SetItemByID, GameTooltip, p.item)
+        and not Try(GameTooltip.SetHyperlink, GameTooltip, "item:" .. p.item) then
         GameTooltip:SetText(ItemName(p.item, p.name))
     end
     local lines, cost = PV.Plan(p, p.lot or 1)
     if lines then
         GameTooltip:AddLine(" ")
-        GameTooltip:AddLine("Poison Vendor buys the materials:", 0.56, 0.82, 0.31)
-        for _, line in ipairs(lines) do
-            local v = line.v
-            local text = line.total .. " " .. ItemName(v.id, v.name or PV.MATS[v.id])
-            if line.total ~= line.need then text = text .. " (sold " .. v.stack .. " at a time)" end
-            GameTooltip:AddDoubleLine(text, Money(line.cost), 1, 1, 1, 1, 1, 1)
+        if p.direct then
+            GameTooltip:AddLine("Right-click: buy " .. (p.size or 1) .. ".", 0.6, 0.6, 0.6)
+        else
+            GameTooltip:AddLine("Poison Vendor buys the materials:", 0.56, 0.82, 0.31)
+            for _, line in ipairs(lines) do
+                local m = line.v
+                local text = line.total .. " " .. ItemName(m.id, m.name or PV.MATS[m.id])
+                if line.total ~= line.need then text = text .. " (sold " .. m.stack .. " at a time)" end
+                GameTooltip:AddDoubleLine(text, Money(line.cost), 1, 1, 1, 1, 1, 1)
+            end
+            if #lines > 1 then GameTooltip:AddDoubleLine("Total", Money(cost), 1, 0.82, 0, 1, 1, 1) end
+            GameTooltip:AddLine(" ")
+            GameTooltip:AddLine("Right-click: buy the materials for " .. (p.size or 1) .. ".", 0.6, 0.6, 0.6)
         end
-        if #lines > 1 then GameTooltip:AddDoubleLine("Total", Money(cost), 1, 0.82, 0, 1, 1, 1) end
-        GameTooltip:AddLine(" ")
-        GameTooltip:AddLine("Right-click: buy the materials for " .. (p.size or 1) .. ".", 0.6, 0.6, 0.6)
         GameTooltip:AddLine("Shift-click: choose how many.", 0.6, 0.6, 0.6)
         Try(SetCursor, cost > PlayerMoney() and "BUY_ERROR_CURSOR" or "BUY_CURSOR")
     end
@@ -513,8 +604,8 @@ local function Tooltip(self)
 end
 
 local WHY = {
-    money = "you cannot afford the materials.",
-    bags = "there is no bag room for the materials.",
+    money = "you cannot afford it.",
+    bags = "there is no bag room for it.",
     stock = "the vendor has too little left.",
     gone = "this vendor does not sell everything it needs.",
 }
@@ -536,7 +627,7 @@ local function OpenSplit(self)
 end
 
 local function OnClick(self, button)
-    if not StillPoisonSlot(self) then self:Hide(); return end
+    if not Live(self) then return end
     local p = self.poison
     local modified = IsModifiedClick and IsModifiedClick()
     if modified then
@@ -551,167 +642,310 @@ local function OnClick(self, button)
     if button == "RightButton" then PV.Buy(p, p.size or 1) end
 end
 
--- The button that takes the clicks on a poison slot. It lies over the slot's own item button, which
--- only shows the icon there: Blizzard's handlers for a vendor item are never reached on a poison.
--- It belongs to the slot, not to the item button, so that Blizzard hiding and showing the item
--- button on every bag update does not close the tooltip or the "how many" box.
-local function Overlay(slot, frame, itemButton)
-    local overlay = PV.overlays[slot]
-    if overlay then return overlay end
-    overlay = CreateFrame("Button", "PoisonVendorSlot" .. slot, frame)
-    overlay.slot = slot
-    overlay:SetAllPoints(itemButton)
-    overlay:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-    overlay:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
-    overlay:SetPushedTexture("Interface\\Buttons\\UI-Quickslot-Depress")
-    overlay:SetScript("OnClick", OnClick)
-    overlay:SetScript("OnEnter", Tooltip)
-    overlay:SetScript("OnLeave", function()
+-- One of this file's own slots: the vendor window's slot template, placed exactly on the vendor's
+-- slot of the same number, with this file's handlers in place of the ones for a vendor item. Its
+-- button carries item index 0, so nothing of Blizzard's that might still reach it can buy anything.
+local function Slot(i)
+    local slot = PV.slots[i]
+    if slot then return slot end
+    local theirs = _G["MerchantItem" .. i]
+    if not theirs then return nil end
+    if not PV.holder then
+        PV.holder = CreateFrame("Frame", "PoisonVendorPage", MerchantFrame)
+        PV.holder:SetAllPoints(MerchantFrame)
+        PV.holder:Hide()
+    end
+    local name = "PoisonVendorItem" .. i
+    local frame = CreateFrame("Frame", name, PV.holder, "MerchantItemTemplate")
+    frame:ClearAllPoints()
+    frame:SetAllPoints(theirs)
+    local button = frame.ItemButton or _G[name .. "ItemButton"]
+    slot = {
+        frame = frame, button = button, label = frame.Name or _G[name .. "Name"],
+        money = _G[name .. "MoneyFrame"], alt = _G[name .. "AltCurrencyFrame"],
+    }
+    if not (button and slot.label and slot.money) then error("the vendor slot template has changed") end
+    button.slot = i
+    button:SetID(0)
+    button:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    Try(button.RegisterForDrag, button)             -- nothing is dragged out of a poison slot
+    button:SetScript("OnDragStart", nil)
+    button:SetScript("OnClick", OnClick)
+    button:SetScript("OnEnter", Tooltip)
+    button:SetScript("OnLeave", function()
         GameTooltip:Hide()
         Try(ResetCursor)
     end)
-    overlay:SetScript("OnHide", function(self)
+    button:SetScript("OnHide", function(self)
         if self.hasStackSplit == 1 then CloseSplit(self) end
     end)
     -- The "how many" box hands back the number chosen.
-    overlay.SplitStack = function(self, amount)
+    button.SplitStack = function(self, amount)
         local p = self.splitPoison
         if p and type(amount) == "number" and amount > 0 and OnMerchantTab() then PV.Buy(p, amount) end
     end
-    overlay.UpdateTooltip = Tooltip
-    overlay:Hide()
-    PV.overlays[slot] = overlay
-    return overlay
+    button.UpdateTooltip = Tooltip
+    PV.slots[i] = slot
+    return slot
 end
 
-local function SlotParts(slot)
-    local name = "MerchantItem" .. slot
-    local frame = _G[name]
-    if not frame then return nil end
-    return frame, frame.ItemButton or _G[name .. "ItemButton"], frame.Name or _G[name .. "Name"],
-        _G[name .. "MoneyFrame"], _G[name .. "AltCurrencyFrame"]
-end
-
--- Dress an empty slot as a poison, the way Blizzard dresses a slot for an item.
-local function PaintSlot(slot, p)
-    local frame, itemButton, label, moneyFrame, altFrame = SlotParts(slot)
-    if not (frame and itemButton and label and moneyFrame) then return end
+-- Dress a slot as a poison, the way Blizzard dresses a slot for an item.
+local function Dress(i, p)
+    local slot = Slot(i)
+    if not slot then return end
+    local frame, button = slot.frame, slot.button
     local _, cost = PV.Plan(p, p.lot or 1)
-    local afford = cost ~= nil and cost ~= "stock" and cost <= PlayerMoney()
+    local afford = type(cost) == "number" and cost <= PlayerMoney()
 
-    label:SetText(ItemName(p.item, p.name))
-    SetItemButtonCount(itemButton, p.size or 1)
-    Try(SetItemButtonStock, itemButton, 0)
-    SetItemButtonTexture(itemButton, ItemIcon(p.item))
-    MoneyFrame_Update(moneyFrame:GetName(), p.price or 0)
-    Try(SetMoneyFrameColor, moneyFrame:GetName(), (not afford) and "gray" or nil)
-    if altFrame then altFrame:Hide() end
-    moneyFrame:Show()
-    if itemButton.IconQuestTexture then itemButton.IconQuestTexture:Hide() end
-    if not Try(MerchantFrameItem_UpdateQuality, frame, ItemLink(p.item)) then label:SetTextColor(1, 1, 1) end
-
-    itemButton:SetID(0)             -- the slot's old vendor item must not be reachable from here
-    itemButton:Show()
-    Try(SetItemButtonDesaturated, itemButton, false)
+    if button.hasStackSplit == 1 and button.splitPoison ~= p then CloseSplit(button) end
+    button.poison = p
+    slot.label:SetText(ItemName(p.item, p.name))
+    SetItemButtonCount(button, p.size or 1)
+    Try(SetItemButtonStock, button, 0)
+    SetItemButtonTexture(button, ItemIcon(p.item))
+    MoneyFrame_Update(slot.money:GetName(), p.price or 0)
+    Try(SetMoneyFrameColor, slot.money:GetName(), (not afford) and "gray" or nil)
+    if slot.alt then slot.alt:Hide() end
+    slot.money:Show()
+    if button.IconQuestTexture then button.IconQuestTexture:Hide() end
+    if not Try(MerchantFrameItem_UpdateQuality, frame, ItemLink(p.item)) then slot.label:SetTextColor(1, 1, 1) end
+    button:Show()
+    Try(SetItemButtonDesaturated, button, false)
     Try(SetItemButtonNameFrameVertexColor, frame, 0.5, 0.5, 0.5)
     Try(SetItemButtonSlotVertexColor, frame, 1, 1, 1)
-    Try(SetItemButtonTextureVertexColor, itemButton, 1, 1, 1)
-    Try(SetItemButtonNormalTextureVertexColor, itemButton, 1, 1, 1)
-
-    local overlay = Overlay(slot, frame, itemButton)
-    if overlay.hasStackSplit == 1 and overlay.splitPoison ~= p then CloseSplit(overlay) end
-    overlay.poison = p
-    overlay:SetFrameLevel(itemButton:GetFrameLevel() + 3)
-    overlay:Show()
-    if GameTooltip:IsOwned(overlay) then Tooltip(overlay) end
+    Try(SetItemButtonTextureVertexColor, button, 1, 1, 1)
+    Try(SetItemButtonNormalTextureVertexColor, button, 1, 1, 1)
+    if GameTooltip:IsOwned(button) then Tooltip(button) end
 end
 
--- Put a slot this file dressed back to Blizzard's look for an empty slot.
-local function BareSlot(slot)
-    local frame, itemButton, label, moneyFrame, altFrame = SlotParts(slot)
-    if not (frame and itemButton) then return end
-    itemButton:Hide()
-    Try(SetItemButtonNameFrameVertexColor, frame, 0.5, 0.5, 0.5)
-    Try(SetItemButtonSlotVertexColor, frame, 0.4, 0.4, 0.4)
-    if label then label:SetText("") end
-    if moneyFrame then moneyFrame:Hide() end
-    if altFrame then altFrame:Hide() end
+-- A slot with nothing in it, as Blizzard draws one.
+local function Bare(i)
+    local slot = Slot(i)
+    if not slot then return end
+    slot.button.poison = nil
+    slot.button:Hide()
+    Try(SetItemButtonNameFrameVertexColor, slot.frame, 0.5, 0.5, 0.5)
+    Try(SetItemButtonSlotVertexColor, slot.frame, 0.4, 0.4, 0.4)
+    slot.label:SetText("")
+    slot.money:Hide()
+    if slot.alt then slot.alt:Hide() end
 end
 
-local function HideOverlays()
-    for _, overlay in pairs(PV.overlays) do
-        overlay.poison = nil
-        overlay:Hide()
+-- Show or hide the vendor's own slots. Blizzard goes on filling them either way and never shows
+-- or hides them itself, so what it drew is there the moment they are shown again.
+local function Theirs(show)
+    for i = 1, PerPage() do
+        local frame = _G["MerchantItem" .. i]
+        if frame then frame:SetShown(show) end
     end
 end
 
--- The page text and arrows for a list that is `extra` longer than the vendor's own.
-local function Paging(own, extra, page, per)
-    local prev, nextButton, text = _G.MerchantPrevPageButton, _G.MerchantNextPageButton, _G.MerchantPageText
-    if not (prev and nextButton and text) then return end
-    local ownPages = max(1, ceil(own / per))
-    if extra == 0 and page <= ownPages and not PV.paged then return end     -- Blizzard's own state stands
-    PV.paged = extra > 0 or page > ownPages
-    local pages = max(1, ceil((own + extra) / per))
-    local several = pages > 1 or page > 1
-    text:SetFormattedText(MERCHANT_PAGE_NUMBER or "Page %s of %s", page, max(pages, page))
-    prev:SetEnabled(page > 1)
-    nextButton:SetEnabled(page < pages)
-    local pad = InputUtil and InputUtil.IsGamepadUIEnabled and InputUtil.IsGamepadUIEnabled()
-    if pad then
-        local left, right = _G.MerchantPageTurnIndicatorLeft, _G.MerchantPageTurnIndicatorRight
-        if left and left.SetEnabled then left:SetEnabled(page > 1) end
-        if right and right.SetEnabled then right:SetEnabled(page < pages) end
-        text:SetShown(several)
+-- Back to the vendor's own slots.
+local function Conceal()
+    if PV.holder then PV.holder:Hide() end
+    if PV.covering then
+        PV.covering = nil
+        Theirs(true)
+    end
+end
+
+-- A poison page in place of the vendor's slots. Everything is drawn before anything is hidden.
+local function Reveal(offer, page, per)
+    for i = 1, per do
+        local p = offer[(page - 1) * per + i]
+        if p then Dress(i, p) else Bare(i) end
+    end
+    if not PV.holder then return end
+    PV.covering = true
+    Theirs(false)
+    PV.holder:Show()
+end
+
+-- An arrow of this file's own, looking like Blizzard's and lying on it. Blizzard's arrows turn
+-- Blizzard's pages and nothing else; these turn the poison pages.
+local function Arrow(which)
+    local arrow = PV.arrows[which]
+    if arrow then return arrow end
+    local back = which == "prev"
+    local theirs = back and _G.MerchantPrevPageButton or _G.MerchantNextPageButton
+    if not theirs then return nil end
+    local art = "Interface\\Buttons\\UI-SpellbookIcon-" .. (back and "Prev" or "Next") .. "Page-"
+    arrow = CreateFrame("Button", back and "PoisonVendorPrevPage" or "PoisonVendorNextPage", MerchantFrame)
+    arrow:SetAllPoints(theirs)
+    arrow:SetFrameLevel(theirs:GetFrameLevel() + 1)
+    local shade = arrow:CreateTexture(nil, "BACKGROUND")
+    shade:SetTexture("Interface\\Buttons\\UI-PageButton-Background")
+    shade:SetSize(32, 32)
+    shade:SetPoint("CENTER", 0, 1)
+    local label = arrow:CreateFontString(nil, "BACKGROUND", "GameFontNormal")
+    if back then
+        label:SetJustifyH("LEFT")
+        label:SetPoint("LEFT", arrow, "RIGHT")
+        label:SetText(PREV or "Prev")
+    else
+        label:SetJustifyH("RIGHT")
+        label:SetPoint("RIGHT", arrow, "LEFT", -3, 0)
+        label:SetText(NEXT or "Next")
+    end
+    arrow:SetNormalTexture(art .. "Up")
+    arrow:SetPushedTexture(art .. "Down")
+    arrow:SetDisabledTexture(art .. "Disabled")
+    arrow:SetHighlightTexture("Interface\\Buttons\\UI-Common-MouseHilight", "ADD")
+    arrow:SetScript("OnClick", function() PV.Turn(back and -1 or 1) end)
+    arrow:Hide()
+    PV.arrows[which] = arrow
+    return arrow
+end
+
+local function HideArrows()
+    for _, arrow in pairs(PV.arrows) do arrow:Hide() end
+end
+
+-- The page text and the arrows for the poison pages followed by the vendor's own.
+--   front  the poison page showing, or nil     pages  poison pages
+--   theirPage  Blizzard's page                 own    the vendor's items
+-- Blizzard's arrows are only shown or hidden here, never enabled: what they can reach is the
+-- vendor's own pages, as Blizzard set them.
+local function Arrows(front, pages, theirPage, own, per)
+    local theirPrev, theirNext, text = _G.MerchantPrevPageButton, _G.MerchantNextPageButton, _G.MerchantPageText
+    local prev, nextArrow = Arrow("prev"), Arrow("next")
+    if not (theirPrev and theirNext and text and prev and nextArrow) then return end
+    local theirPages = max(1, ceil(own / per))
+    local current = front or (pages + theirPage)
+    text:SetFormattedText(MERCHANT_PAGE_NUMBER or "Page %s of %s", current, max(pages + theirPages, current))
+    text:Show()
+    -- Among the vendor's own pages Blizzard's arrows do the work, except the way back from its
+    -- first page to the poisons.
+    local native = front == nil and theirPages > 1
+    local nativePrev = native and theirPage > 1
+    local shown = not Gamepad()
+    theirPrev:SetShown(nativePrev and shown)
+    theirNext:SetShown(native and shown)
+    prev:SetShown(not nativePrev)
+    prev:SetEnabled(front == nil or front > 1)
+    nextArrow:SetShown(not native)
+    nextArrow:SetEnabled(front ~= nil)
+end
+
+-- Nothing to list here (any more): the window is Blizzard's again, arrows and page text as it
+-- sets them for a vendor with this many items.
+local function Release(own, per)
+    PV.front = nil
+    Conceal()
+    HideArrows()
+    if not PV.active then return end
+    PV.active = nil
+    if not OnMerchantTab() then return end
+    local theirPrev, theirNext, text = _G.MerchantPrevPageButton, _G.MerchantNextPageButton, _G.MerchantPageText
+    if not (theirPrev and theirNext and text) then return end
+    local several = own > per
+    text:SetFormattedText(MERCHANT_PAGE_NUMBER or "Page %s of %s", MerchantFrame.page or 1, ceil(own / per))
+    text:SetShown(several)
+    theirPrev:SetShown(several and not Gamepad())
+    theirNext:SetShown(several and not Gamepad())
+end
+
+-- The vendor window is closed, or about to be.
+function PV.Leave()
+    PV.front = nil
+    PV.active = nil
+    Conceal()
+    HideArrows()
+end
+
+-- Runs after Blizzard has drawn its page (the vendor's goods, or the buyback tab).
+function PV.Paint()
+    if PV.broken then return end
+    if not OnMerchantTab() then
+        -- The buyback tab is Blizzard's alone. The place among the poisons is kept for the way back.
+        Conceal()
+        HideArrows()
         return
     end
-    text:SetShown(several)
-    prev:SetShown(several)
-    nextButton:SetShown(several)
-end
-
--- Runs after Blizzard has drawn the vendor's page.
-function PV.Paint()
-    if not OnMerchantTab() then HideOverlays(); return end
-    local per, own, page = PerPage(), MerchantCount(), MerchantFrame.page or 1
+    local per, own = PerPage(), MerchantCount()
     PV.ScanVendor()
     local offer = PV.BuildOffer()
-    for slot = 1, per do
-        local index = (page - 1) * per + slot
-        local p = index > own and offer[index - own] or nil
-        local overlay = PV.overlays[slot]
-        if p then
-            PaintSlot(slot, p)
-        elseif overlay and overlay.poison then
-            overlay.poison = nil
-            overlay:Hide()
-            if index > own then BareSlot(slot) end
-        elseif overlay then
-            overlay:Hide()
-        end
+    local pages = ceil(#offer / per)
+    if pages == 0 then Release(own, per); return end
+
+    local theirPage = MerchantFrame.page or 1
+    if PV.fresh or (PV.opened ~= nil and PV.opened == Now()) then
+        PV.fresh = nil
+        PV.front = 1
+    elseif PV.front and theirPage ~= PV.theirPage then
+        PV.front = nil              -- something turned the vendor's own page: show it
     end
-    Paging(own, #offer, page, per)
+    if theirPage ~= PV.theirPage then PV.turned = Now() end
+    PV.theirPage = theirPage
+
+    if PV.front then
+        PV.front = min(PV.front, pages)
+        Reveal(offer, PV.front, per)
+    else
+        Conceal()
+    end
+    PV.active = true
+    Arrows(PV.front, pages, theirPage, own, per)
 end
 
 local warned
 local function SafePaint()
-    -- Whatever happens, no overlay may be left covering a slot Blizzard has since given to an item.
     local ok, err = pcall(PV.Paint)
-    if not ok then
-        pcall(HideOverlays)
-        if not warned then warned = true; Print("could not draw the poisons: " .. tostring(err)) end
+    if ok then return end
+    -- Whatever went wrong, the vendor's own goods must not stay hidden: hand the window back
+    -- to Blizzard and leave it alone.
+    PV.broken = true
+    PV.front = nil
+    PV.active = nil
+    PV.covering = nil
+    if PV.holder then pcall(PV.holder.Hide, PV.holder) end
+    pcall(Theirs, true)
+    pcall(HideArrows)
+    if not warned then
+        warned = true
+        Print("could not draw the poisons, so the vendor window is left as it is until the next /reload: " .. tostring(err))
     end
 end
 PV.Refresh = SafePaint
 
+-- One page back (-1) or on (1): through the poison pages, from the last of them to the vendor's
+-- goods as Blizzard has them drawn, and from the vendor's first page back to the poisons.
+function PV.Turn(step)
+    if PV.broken or not (PV.enabled and OnMerchantTab()) then return end
+    local pages = ceil(#(PV.offer or {}) / PerPage())
+    if pages == 0 then return end
+    if PV.front then
+        if step < 0 then
+            if PV.front <= 1 then return end
+            PV.front = PV.front - 1
+        elseif PV.front >= pages then
+            PV.front = nil
+        else
+            PV.front = PV.front + 1
+        end
+    else
+        if step > 0 or (MerchantFrame.page or 1) > 1 then return end
+        PV.front = pages
+    end
+    if SOUNDKIT and SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON then Try(PlaySound, SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON) end
+    SafePaint()
+end
+
 local hooked
 local function Hook()
-    if hooked or type(MerchantFrame_UpdateMerchantInfo) ~= "function" then return hooked end
+    if hooked or type(MerchantFrame_UpdateMerchantInfo) ~= "function" or not MerchantFrame then return hooked end
     hooked = true
     hooksecurefunc("MerchantFrame_UpdateMerchantInfo", SafePaint)
     if type(MerchantFrame_UpdateBuybackInfo) == "function" then
-        hooksecurefunc("MerchantFrame_UpdateBuybackInfo", function() pcall(HideOverlays) end)
+        hooksecurefunc("MerchantFrame_UpdateBuybackInfo", SafePaint)
     end
+    -- Runs after Blizzard's own wheel handler. That one turns the vendor's pages; if it just did,
+    -- the wheel has been used.
+    MerchantFrame:HookScript("OnMouseWheel", function(_, delta)
+        if PV.turned == Now() then return end
+        PV.Turn(delta > 0 and -1 or 1)
+    end)
+    MerchantFrame:HookScript("OnHide", function() PV.fresh = true end)
     return true
 end
 
@@ -719,10 +953,6 @@ end
 -- Events and the slash command
 ----------------------------------------------------------------------
 local STOPPERS = { "ERR_INV_FULL", "ERR_BAG_FULL", "ERR_NOT_ENOUGH_MONEY", "ERR_VENDOR_SOLD_OUT", "ERR_ITEM_MAX_COUNT", "ERR_VENDOR_TOO_FAR" }
-
-local function Later(fn)
-    if C_Timer and C_Timer.After then C_Timer.After(0, fn) else fn() end
-end
 
 local events = CreateFrame("Frame")
 events:SetScript("OnEvent", function(_, event, a, b)
@@ -735,15 +965,21 @@ events:SetScript("OnEvent", function(_, event, a, b)
     elseif event == "PLAYER_LOGIN" then
         Hook()
     elseif event == "MERCHANT_SHOW" then
+        -- Blizzard draws the window for this same event, before or after this runs; either way
+        -- the first thing shown is the poisons.
         PV.session = PV.session + 1
         PV.known = nil
+        PV.vendor = nil
+        PV.fresh = true
+        PV.opened = Now()
         Hook()
-        Later(function() if OnMerchantTab() then SafePaint() end end)
+        if OnMerchantTab() then SafePaint() end
     elseif event == "MERCHANT_CLOSED" then
         PV.session = PV.session + 1
         PV.Stop("the vendor window closed")
         PV.vendor = nil
-        pcall(HideOverlays)
+        PV.fresh = true
+        pcall(PV.Leave)
     elseif event == "UI_ERROR_MESSAGE" then
         -- A refusal while buying stops the rest; one that arrives just after the last purchase is
         -- passed on, because the line saying what was bought has already been printed.
@@ -784,6 +1020,7 @@ function PV.Status()
     else
         Print("the game did not name any learned poison recipe, so the trainer's recipes for your level are used (" .. #names .. ").")
     end
+    if PV.broken then Print("the poisons could not be drawn in the vendor window; /reload to try again.") end
     if OnMerchantTab() then
         PV.ScanVendor()
         local offer = PV.BuildOffer()
@@ -794,10 +1031,10 @@ function PV.Status()
             for _, p in ipairs(offer) do
                 parts[#parts + 1] = p.name .. (p.size > 1 and (" x" .. p.size) or "") .. " " .. Money(p.price)
             end
-            Print("listed here after the vendor's own goods: " .. table.concat(parts, ", ") .. ".")
+            Print("listed here, ahead of the vendor's own goods: " .. table.concat(parts, ", ") .. ".")
         end
     else
-        Print("open a vendor that sells poison materials: the poisons follow the vendor's own goods. Right-click buys the materials for one stack, shift-click asks how many.")
+        Print("open a vendor that sells poison materials: the poisons are its first pages, the vendor's own goods follow. Right-click buys the materials for one stack, shift-click asks how many.")
     end
 end
 
@@ -808,6 +1045,7 @@ local function Slash(text)
         PoisonVendorDB.enabled = PV.enabled
         if not PV.enabled then PV.Stop("switched off") end
         Print(PV.enabled and "on." or "off.")
+        if PV.enabled then PV.fresh = true end      -- back on: show the poisons
         if OnMerchantTab() then SafePaint() end
     else
         PV.Status()
