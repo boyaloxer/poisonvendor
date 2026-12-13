@@ -4,8 +4,9 @@
 -- the vendor window, ahead of the vendor's own goods. Buying one buys its materials from that
 -- vendor: right-click for one stack, shift-click for the usual "how many" box.
 --
--- The order is the highest rank of each poison, then Blinding Powder and Flash Powder (the Blind
--- and Vanish reagents, where the vendor has them), then the next rank of each poison, and so on.
+-- The order is the highest rank of each poison, then the Blind and Vanish reagents (Blinding
+-- Powder and Flash Powder, where the vendor has them), then the next rank of each poison, and so
+-- on. A reagent's slot is named after its ability and carries the ability's icon: "Vanish".
 --
 -- A vendor sells vials five at a time and will not sell one, so a poison is sold the way the vials
 -- are: as a stack of five, with a 5 on the icon and the price of the five. That way nothing is
@@ -58,7 +59,8 @@ PV.POISONS = {
     { spell = 8691, item = 6950, name = "Instant Poison III", level = 36, skill = 205, mats = { { 8924, 1 }, { 3372, 1 } } },
     { spell = 13220, item = 10918, name = "Wound Poison", level = 32, skill = 185, mats = { { 2930, 1 }, { 5173, 1 }, { 3372, 1 } } },
     { spell = 2835, item = 2892, name = "Deadly Poison", level = 30, skill = 175, mats = { { 5173, 1 }, { 3372, 1 } } },
-    { spell = 6510, item = 5530, name = "Blinding Powder", level = 34, skill = 170, mats = { { 3818, 1 } }, makes = 3, reagent = true },
+    { spell = 6510, item = 5530, name = "Blinding Powder", level = 34, skill = 170, mats = { { 3818, 1 } }, makes = 3, reagent = true,
+      ability = 2094, shown = "Blind", art = "Interface\\Icons\\Spell_Shadow_MindSteal" },
     { spell = 8687, item = 6949, name = "Instant Poison II", level = 28, skill = 165, mats = { { 2928, 3 }, { 3372, 1 } } },
     { spell = 5763, item = 5237, name = "Mind-numbing Poison", level = 24, skill = 150, mats = { { 2928, 1 }, { 2930, 1 }, { 3371, 1 } } },
     { spell = 3420, item = 3775, name = "Crippling Poison", level = 20, skill = 125, mats = { { 2930, 1 }, { 3371, 1 } } },
@@ -66,11 +68,17 @@ PV.POISONS = {
 }
 
 -- The reagents listed with the poisons, in this order: the vendor's own item, bought as it is.
---   level  the level of the ability that uses it (Blind 34, Vanish 22)
+-- A rogue looks for what the reagent is for, so the slot carries the ability's name and icon
+-- ("Vanish"), not the item's ("Flash Powder"); the tooltip and the chat line name the item.
+--   level    the level the ability is learned       ability  its spell (rank 1)
+--   shown    its English name, used if the game does not give one
+--   art      its icon, used if the game does not give one
 -- Where a vendor does not sell Blinding Powder itself but sells Fadeleaf, the recipe above stands in.
 PV.REAGENTS = {
-    { item = 5530, name = "Blinding Powder", level = 34, mats = { { 5530, 1 } }, direct = true },
-    { item = 5140, name = "Flash Powder", level = 22, mats = { { 5140, 1 } }, direct = true },
+    { item = 5530, name = "Blinding Powder", level = 34, mats = { { 5530, 1 } }, direct = true,
+      ability = 2094, shown = "Blind", art = "Interface\\Icons\\Spell_Shadow_MindSteal" },
+    { item = 5140, name = "Flash Powder", level = 22, mats = { { 5140, 1 } }, direct = true,
+      ability = 1856, shown = "Vanish", art = "Interface\\Icons\\Ability_Vanish" },
 }
 
 -- English names of the materials, used until the game has the item's own name.
@@ -136,6 +144,26 @@ local function ItemIcon(id)
     local ok, icon = Try((C_Item and C_Item.GetItemIconByID) or GetItemIcon, id)
     if ok and icon then return icon end
     return "Interface\\Icons\\INV_Misc_QuestionMark"
+end
+
+-- What a slot is called and which icon it carries: a poison its own, a reagent those of the
+-- ability it is for.
+local function Label(p)
+    if not p.ability then return ItemName(p.item, p.name) end
+    local ok, name = Try(C_Spell and C_Spell.GetSpellName, p.ability)
+    if ok and type(name) == "string" and name ~= "" then return name end
+    ok, name = Try(GetSpellInfo, p.ability)
+    if ok and type(name) == "string" and name ~= "" then return name end
+    return p.shown
+end
+
+local function Icon(p)
+    if not p.ability then return ItemIcon(p.item) end
+    local ok, icon = Try(C_Spell and C_Spell.GetSpellTexture, p.ability)
+    if ok and icon then return icon end
+    ok, icon = Try(GetSpellTexture, p.ability)
+    if ok and icon then return icon end
+    return p.art
 end
 
 local function PlayerMoney()
@@ -583,6 +611,7 @@ local function Tooltip(self)
     local lines, cost = PV.Plan(p, p.lot or 1)
     if lines then
         GameTooltip:AddLine(" ")
+        if p.ability then GameTooltip:AddLine("The reagent for " .. Label(p) .. ".", 0.56, 0.82, 0.31) end
         if p.direct then
             GameTooltip:AddLine("Right-click: buy " .. (p.size or 1) .. ".", 0.6, 0.6, 0.6)
         else
@@ -699,10 +728,10 @@ local function Dress(i, p)
 
     if button.hasStackSplit == 1 and button.splitPoison ~= p then CloseSplit(button) end
     button.poison = p
-    slot.label:SetText(ItemName(p.item, p.name))
+    slot.label:SetText(Label(p))
     SetItemButtonCount(button, p.size or 1)
     Try(SetItemButtonStock, button, 0)
-    SetItemButtonTexture(button, ItemIcon(p.item))
+    SetItemButtonTexture(button, Icon(p))
     MoneyFrame_Update(slot.money:GetName(), p.price or 0)
     Try(SetMoneyFrameColor, slot.money:GetName(), (not afford) and "gray" or nil)
     if slot.alt then slot.alt:Hide() end
@@ -1029,7 +1058,8 @@ function PV.Status()
         else
             local parts = {}
             for _, p in ipairs(offer) do
-                parts[#parts + 1] = p.name .. (p.size > 1 and (" x" .. p.size) or "") .. " " .. Money(p.price)
+                local what = p.ability and (Label(p) .. " (" .. ItemName(p.item, p.name) .. ")") or p.name
+                parts[#parts + 1] = what .. (p.size > 1 and (" x" .. p.size) or "") .. " " .. Money(p.price)
             end
             Print("listed here, ahead of the vendor's own goods: " .. table.concat(parts, ", ") .. ".")
         end
