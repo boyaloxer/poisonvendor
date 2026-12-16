@@ -4,14 +4,17 @@
 -- the vendor window, ahead of the vendor's own goods. Buying one buys its materials from that
 -- vendor: right-click for one stack, shift-click for the usual "how many" box.
 --
--- The order is the highest rank of each poison, then the Blind and Vanish reagents (Blinding
--- Powder and Flash Powder, where the vendor has them), then the next rank of each poison, and so
--- on. A reagent's slot is named after its ability and carries the ability's icon: "Vanish".
+-- What is listed is the highest rank of each poison the rogue can make, then the Blind and Vanish
+-- reagents (Blinding Powder and Flash Powder, where the vendor has them): a level 60 rogue sees
+-- the top ranks and nothing else. "Show all poisons", a tick box at the bottom left of the vendor
+-- window (or /pv all), adds the lower ranks after those: the next rank of each poison, and so on.
+-- A reagent's slot is named after its ability and carries the ability's icon: "Vanish".
 --
 -- A vendor sells vials five at a time and will not sell one, so a poison is sold the way the vials
 -- are: as a stack of five, with a 5 on the icon and the price of the five. That way nothing is
 -- bought that the poisons do not use. (The stack is worked out from the vendor: the fewest crafts
--- whose materials come to whole batches of everything.)
+-- whose materials come to whole batches of everything.) Flash Powder is sold singly, and listed
+-- here five at a time like the poisons.
 --
 -- The vendor window is Blizzard's. This file never calls its update functions and never writes to
 -- its tables, the page number included: Blizzard goes on drawing the vendor's own page underneath.
@@ -73,11 +76,12 @@ PV.POISONS = {
 --   level    the level the ability is learned       ability  its spell (rank 1)
 --   shown    its English name, used if the game does not give one
 --   art      its icon, used if the game does not give one
+--   pack     how many one purchase is, where that is more than the vendor's own batch
 -- Where a vendor does not sell Blinding Powder itself but sells Fadeleaf, the recipe above stands in.
 PV.REAGENTS = {
     { item = 5530, name = "Blinding Powder", level = 34, mats = { { 5530, 1 } }, direct = true,
       ability = 2094, shown = "Blind", art = "Interface\\Icons\\Spell_Shadow_MindSteal" },
-    { item = 5140, name = "Flash Powder", level = 22, mats = { { 5140, 1 } }, direct = true,
+    { item = 5140, name = "Flash Powder", level = 22, mats = { { 5140, 1 } }, direct = true, pack = 5,
       ability = 1856, shown = "Vanish", art = "Interface\\Icons\\Ability_Vanish" },
 }
 
@@ -265,7 +269,8 @@ local function Gcd(a, b)
 end
 
 -- Whether this vendor sells everything an entry needs. If so the entry gets
---   lot    crafts in one purchase: the fewest that use up whole batches of every material
+--   lot    crafts in one purchase: the fewest that use up whole batches of every material, and
+--          for an entry with a pack the fewest such that come to the pack
 --   size   how many of it one purchase comes to (the number on the icon)
 --   price  what one purchase costs
 local function Priced(p, vendor)
@@ -275,6 +280,12 @@ local function Priced(p, vendor)
         if not v then return false end
         local part = v.stack / Gcd(v.stack, mat[2])
         lot = lot * part / Gcd(lot, part)
+    end
+    if p.pack and lot < p.pack then
+        -- A vendor down to its last few sells them as it has them.
+        local v = vendor[p.mats[1][1]]
+        local whole = ceil(p.pack / lot) * lot
+        if not v.left or whole * p.mats[1][2] / v.stack <= v.left then lot = whole end
     end
     local price = 0
     for _, mat in ipairs(p.mats) do
@@ -290,10 +301,11 @@ local function Family(name)
     return (name:gsub("%s+[IVX]+$", ""))
 end
 
--- What to list here, in the order it is shown: the highest rank of each poison, the reagents, then
--- the next rank of each poison, and so on. A poison is listed when the rogue knows it and this
--- vendor sells every material; the reagents only next to poisons, so that a vendor with nothing
--- but Flash Powder keeps its window as it is.
+-- What to list here, in the order it is shown: the highest rank of each poison, the reagents, and
+-- with "Show all poisons" the next rank of each poison, and so on. A poison is listed when the
+-- rogue knows it and this vendor sells every material, so the highest rank is the highest the
+-- rogue can make from this vendor's goods; the reagents only next to poisons, so that a vendor
+-- with nothing but Flash Powder keeps its window as it is.
 function PV.BuildOffer()
     local offer = {}
     if not PV.enabled then PV.offer = offer; return offer end
@@ -336,7 +348,7 @@ function PV.BuildOffer()
             for _, r in ipairs(reagents) do offer[#offer + 1] = r end
         end
         rank = rank + 1
-    until not any
+    until not any or not PV.showAll
     PV.offer = offer
     return offer
 end
@@ -569,6 +581,8 @@ PV.fresh = true     -- the next page drawn belongs to a vendor just opened: star
 -- PV.active        the page text and the arrows are set by this file
 -- PV.theirPage     Blizzard's page number when the window was last drawn
 -- PV.broken        drawing failed once; the window is left to Blizzard until the next reload
+-- PV.showAll       the lower ranks are listed too (saved as PoisonVendorDB.showAll)
+-- PV.box           the "Show all poisons" tick box; PV.noBox: it could not be made
 
 local function PerPage() return MERCHANT_ITEMS_PER_PAGE or 10 end
 
@@ -830,6 +844,71 @@ local function HideArrows()
     for _, arrow in pairs(PV.arrows) do arrow:Hide() end
 end
 
+-- "Show all poisons": the lower ranks as well as the highest (true), or the highest only.
+-- The poisons are redrawn from their first page, where the difference shows.
+function PV.ShowAll(on)
+    PV.showAll = on and true or false
+    if type(PoisonVendorDB) == "table" then PoisonVendorDB.showAll = PV.showAll end
+    if PV.box then PV.box:SetChecked(PV.showAll) end
+    if PV.broken or not OnMerchantTab() then return end
+    PV.front = 1
+    PV.Refresh()
+end
+
+-- The tick box for it. It lies in the left half of the window's bottom bar, which is empty unless
+-- the vendor takes a currency other than money (see ShowBox). Made without a template, from the
+-- game's own tick box art, like the arrows.
+local function Box()
+    local box = PV.box
+    if box then return box end
+    box = CreateFrame("CheckButton", "PoisonVendorShowAll", MerchantFrame)
+    box:Hide()
+    box:SetSize(24, 24)
+    box:SetPoint("LEFT", MerchantFrame, "BOTTOMLEFT", 6, 15)
+    box:SetNormalTexture("Interface\\Buttons\\UI-CheckBox-Up")
+    box:SetPushedTexture("Interface\\Buttons\\UI-CheckBox-Down")
+    box:SetHighlightTexture("Interface\\Buttons\\UI-CheckBox-Highlight", "ADD")
+    box:SetCheckedTexture("Interface\\Buttons\\UI-CheckBox-Check")
+    local label = box:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    label:SetPoint("LEFT", box, "RIGHT", 0, 1)
+    label:SetText("Show all poisons")
+    box.label = label
+    local ok, width = Try(label.GetStringWidth, label)
+    if ok and type(width) == "number" then Try(box.SetHitRectInsets, box, 0, -width, 0, 0) end    -- the words tick it too
+    box:SetScript("OnClick", function(self)
+        local on = self:GetChecked() and true or false
+        if SOUNDKIT then
+            Try(PlaySound, on and SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON or SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_OFF)
+        end
+        PV.ShowAll(on)
+    end)
+    box:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText("Show all poisons")
+        GameTooltip:AddLine("Off: only the highest rank of each poison you can make.", 1, 1, 1)
+        GameTooltip:AddLine("On: the lower ranks too, after those.", 1, 1, 1)
+        GameTooltip:Show()
+    end)
+    box:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    PV.box = box
+    return box
+end
+
+local function HideBox()
+    if PV.box then PV.box:Hide() end
+end
+
+-- The tick box is up wherever the poison pages are in reach, the vendor's own pages included.
+-- A vendor that takes other currencies has them listed where the box lies; there it stays away
+-- and /pv all does its work.
+local function ShowBox()
+    local ok, currencies = Try(C_MerchantFrame and C_MerchantFrame.GetMerchantCurrencies)
+    if ok and type(currencies) == "table" and #currencies > 0 then HideBox(); return end
+    local box = Box()
+    box:SetChecked(PV.showAll and true or false)
+    box:Show()
+end
+
 -- The page text and the arrows for the poison pages followed by the vendor's own.
 --   front  the poison page showing, or nil     pages  poison pages
 --   theirPage  Blizzard's page                 own    the vendor's items
@@ -862,6 +941,7 @@ local function Release(own, per)
     PV.front = nil
     Conceal()
     HideArrows()
+    HideBox()
     if not PV.active then return end
     PV.active = nil
     if not OnMerchantTab() then return end
@@ -880,6 +960,7 @@ function PV.Leave()
     PV.active = nil
     Conceal()
     HideArrows()
+    HideBox()
 end
 
 -- Runs after Blizzard has drawn its page (the vendor's goods, or the buyback tab).
@@ -889,6 +970,7 @@ function PV.Paint()
         -- The buyback tab is Blizzard's alone. The place among the poisons is kept for the way back.
         Conceal()
         HideArrows()
+        HideBox()
         return
     end
     local per, own = PerPage(), MerchantCount()
@@ -915,6 +997,11 @@ function PV.Paint()
     end
     PV.active = true
     Arrows(PV.front, pages, theirPage, own, per)
+    -- The tick box is an extra: if it cannot be made, the poisons stay and /pv all still works.
+    if not PV.noBox and not pcall(ShowBox) then
+        PV.noBox = true
+        pcall(HideBox)
+    end
 end
 
 local warned
@@ -930,6 +1017,7 @@ local function SafePaint()
     if PV.holder then pcall(PV.holder.Hide, PV.holder) end
     pcall(Theirs, true)
     pcall(HideArrows)
+    pcall(HideBox)
     if not warned then
         warned = true
         Print("could not draw the poisons, so the vendor window is left as it is until the next /reload: " .. tostring(err))
@@ -990,6 +1078,7 @@ events:SetScript("OnEvent", function(_, event, a, b)
         if type(PoisonVendorDB) ~= "table" then PoisonVendorDB = {} end
         if PoisonVendorDB.enabled == nil then PoisonVendorDB.enabled = true end
         PV.enabled = PoisonVendorDB.enabled
+        PV.showAll = PoisonVendorDB.showAll == true     -- off unless ticked: the highest ranks only
         Hook()
     elseif event == "PLAYER_LOGIN" then
         Hook()
@@ -1044,6 +1133,8 @@ function PV.Status()
         if PV.known[p.spell] then names[#names + 1] = p.name end
     end
     Print(PV.enabled and "on." or "off (/pv on).")
+    Print(PV.showAll and "showing every rank of each poison (/pv all for the highest only)."
+        or "showing only the highest rank of each poison you can make (/pv all for the lower ranks too).")
     if PV.mode == "known" then
         Print(#names .. " poison recipes known: " .. table.concat(names, ", ") .. ".")
     else
@@ -1077,6 +1168,10 @@ local function Slash(text)
         Print(PV.enabled and "on." or "off.")
         if PV.enabled then PV.fresh = true end      -- back on: show the poisons
         if OnMerchantTab() then SafePaint() end
+    elseif text == "all" or text == "all on" or text == "all off" then
+        -- "all" alone switches over, like a click on the tick box.
+        PV.ShowAll(text == "all on" or (text == "all" and not PV.showAll))
+        Print(PV.showAll and "showing every rank of each poison." or "showing only the highest rank of each poison you can make.")
     else
         PV.Status()
     end

@@ -1,8 +1,8 @@
 ## Interface: 16001
 ## Title: Poison Vendor
-## Notes: Rogues: a vendor that sells poison materials opens on the poisons you can make - the highest rank of each, then Vanish (its Flash Powder) and Blind (its Blinding Powder) where the vendor has them, then the lower ranks - with the vendor's own goods on the pages after. Buying a poison buys its materials from that vendor. Poisons come in stacks of five, the way the vendor sells vials, so no vial is left over - right-click for a stack, shift-click to choose how many. /pv
+## Notes: Rogues: a vendor that sells poison materials opens on the poisons you can make - the highest rank of each, then Vanish (its Flash Powder) and Blind (its Blinding Powder) where the vendor has them - with the vendor's own goods on the pages after. Tick "Show all poisons" at the bottom of the vendor window for the lower ranks too. Buying a poison buys its materials from that vendor. Poisons and Vanish come in stacks of five, the way the vendor sells vials, so no vial is left over - right-click for a stack, shift-click to choose how many. /pv
 ## Author: boyaloxer
-## Version: 1.2.1
+## Version: 1.3.0
 ## IconTexture: Interface\Icons\Ability_Poisons
 ## SavedVariables: PoisonVendorDB
 
